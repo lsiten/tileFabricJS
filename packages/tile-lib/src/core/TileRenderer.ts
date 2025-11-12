@@ -1,4 +1,8 @@
 import * as FabricNS from 'fabric'
+import { LRUCache } from '../utils/LRUCache'
+import { EventBus } from '../utils/EventBus'
+import { Annotation } from './types'
+import { AnnotationManager } from './AnnotationManager'
 const fabric: any = (FabricNS as any).fabric ?? (FabricNS as any)
 
 export type TileSource = {
@@ -13,6 +17,8 @@ export type TileRendererOptions = {
   initialZoom?: number
   minZoom?: number
   maxZoom?: number
+  maxTiles?: number
+  prefetchMargin?: number
 }
 
 type TileKey = string
@@ -30,6 +36,11 @@ export class TileRenderer {
   private lastPos: any | null = null
   private source: TileSource | null = null
   private tiles = new Map<TileKey, any>()
+  private cache: LRUCache<TileKey, any>
+  private prefetchMargin: number
+  private generation = 0
+  private bus = new EventBus()
+  private anno: AnnotationManager | null = null
 
   constructor(options: TileRendererOptions = {}) {
     this.width = options.width ?? 800
@@ -38,6 +49,8 @@ export class TileRenderer {
     this.zoom = options.initialZoom ?? 1
     this.minZoom = options.minZoom ?? 0.5
     this.maxZoom = options.maxZoom ?? 4
+    this.cache = new LRUCache<TileKey, any>(options.maxTiles ?? 512)
+    this.prefetchMargin = options.prefetchMargin ?? 2
   }
 
   mount(el: HTMLElement) {
@@ -48,7 +61,11 @@ export class TileRenderer {
     el.appendChild(canvasEl)
     this.canvas = new fabric.Canvas(canvasEl, { renderOnAddRemove: false, selection: false }) as any
     this.canvas.setZoom(this.zoom)
+    const z = Math.round(this.zoom)
+    const centerTile = Math.pow(2, Math.max(0, z - 1))
+    this.panTo({ x: centerTile * this.tileSize, y: centerTile * this.tileSize })
     this.attachInteractions()
+    this.anno = new AnnotationManager(this.canvas)
     this.updateTiles()
   }
 
@@ -106,6 +123,8 @@ export class TileRenderer {
     this.canvas.on('mouse:down', (opt: any) => {
       this.dragging = true
       this.lastPos = opt.pointer ? new fabric.Point(opt.pointer.x, opt.pointer.y) : null
+      const target: any = opt.target
+      if (target && target.isAnnotation && target.annoId) this.bus.emit('annotationClick', { id: target.annoId })
     })
     this.canvas.on('mouse:up', () => {
       this.dragging = false
@@ -141,11 +160,13 @@ export class TileRenderer {
     if (!this.canvas) return
     const key = this.tileKey(z, x, y)
     if (this.tiles.has(key)) return
+    const currentGen = this.generation
     const worldX = x * this.tileSize
     const worldY = y * this.tileSize
     if (this.source && this.source.provider) {
       try {
         const obj = await this.source.provider(z, x, y)
+        if (currentGen !== this.generation) return
         if (obj && (obj as any).type) {
           obj.left = worldX
           obj.top = worldY
@@ -157,6 +178,7 @@ export class TileRenderer {
           const fabricImage = new fabric.Image(imageObj as any, { left: worldX, top: worldY, selectable: false })
           this.canvas.add(fabricImage)
           this.tiles.set(key, fabricImage)
+          this.cache.set(key, fabricImage)
         }
       } catch {
         const rect = new fabric.Rect({ left: worldX, top: worldY, width: this.tileSize, height: this.tileSize, fill: '#ddd', stroke: '#999' })
@@ -164,9 +186,36 @@ export class TileRenderer {
         this.tiles.set(key, rect)
       }
     } else {
-      const rect = new fabric.Rect({ left: worldX, top: worldY, width: this.tileSize, height: this.tileSize, fill: '#eee', stroke: '#bbb' })
-      this.canvas.add(rect)
-      this.tiles.set(key, rect)
+      const cached = this.cache.get(key)
+      if (cached) {
+        cached.left = worldX
+        cached.top = worldY
+        cached.selectable = false
+        this.canvas.add(cached)
+        this.tiles.set(key, cached)
+      } else {
+        let added = false
+        if (this.source && this.source.template) {
+          const maxIndex = Math.pow(2, z)
+          if (x >= 0 && y >= 0 && x < maxIndex && y < maxIndex) {
+            try {
+              const url = this.source.template.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y))
+              const img = await this.loadImage(url)
+              if (currentGen !== this.generation) return
+              const fabricImage = new fabric.Image(img as any, { left: worldX, top: worldY, selectable: false })
+              this.canvas.add(fabricImage)
+              this.tiles.set(key, fabricImage)
+              this.cache.set(key, fabricImage)
+              added = true
+            } catch {}
+          }
+        }
+        if (!added) {
+          const rect = new fabric.Rect({ left: worldX, top: worldY, width: this.tileSize, height: this.tileSize, fill: '#eee', stroke: '#bbb' })
+          this.canvas.add(rect)
+          this.tiles.set(key, rect)
+        }
+      }
     }
   }
 
@@ -184,6 +233,7 @@ export class TileRenderer {
     if (!this.canvas) return
     const vt = this.canvas.viewportTransform
     if (!vt) return
+    this.generation++
     const scale = this.canvas.getZoom()
     const e = vt[4]
     const f = vt[5]
@@ -193,10 +243,10 @@ export class TileRenderer {
     const worldTop = -f / scale
     const worldRight = worldLeft + viewW / scale
     const worldBottom = worldTop + viewH / scale
-    const startX = Math.floor(worldLeft / this.tileSize) - 1
-    const startY = Math.floor(worldTop / this.tileSize) - 1
-    const endX = Math.floor(worldRight / this.tileSize) + 1
-    const endY = Math.floor(worldBottom / this.tileSize) + 1
+    const startX = Math.floor(worldLeft / this.tileSize) - this.prefetchMargin
+    const startY = Math.floor(worldTop / this.tileSize) - this.prefetchMargin
+    const endX = Math.floor(worldRight / this.tileSize) + this.prefetchMargin
+    const endY = Math.floor(worldBottom / this.tileSize) + this.prefetchMargin
     const z = Math.round(this.zoom)
     const needed = new Set<TileKey>()
     for (let x = startX; x <= endX; x++) {
@@ -229,4 +279,19 @@ export class TileRenderer {
       this.canvas.requestRenderAll()
     }
   }
+
+  private loadImage(url: string): Promise<HTMLImageElement | ImageBitmap> {
+    return new Promise((resolve, reject) => {
+      const img = new Image()
+      img.crossOrigin = 'anonymous'
+      img.onload = () => resolve(img)
+      img.onerror = reject
+      img.src = url
+    })
+  }
+
+  on(event: string, handler: (payload?: any) => void) { this.bus.on(event, handler) }
+  off(event: string, handler: (payload?: any) => void) { this.bus.off(event, handler) }
+  addAnnotation(a: Annotation) { this.anno?.add(a) }
+  removeAnnotation(id: string) { this.anno?.remove(id) }
 }

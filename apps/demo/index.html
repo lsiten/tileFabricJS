@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>瓦片库演示</title>
+    <style>
+      body { margin: 0; font-family: system-ui, -apple-system, sans-serif; }
+      #app { display: flex; height: 100vh; }
+      #sidebar { width: 260px; border-right: 1px solid #e5e5e5; padding: 12px; box-sizing: border-box; }
+      #stage { flex: 1; display: flex; align-items: center; justify-content: center; background: #f9f9f9; }
+      #canvas-container { width: 900px; height: 600px; background: #fff; border: 1px solid #ddd; box-shadow: 0 2px 6px rgba(0,0,0,0.05); }
+      button { padding: 6px 10px; margin-right: 6px; }
+      .row { margin-bottom: 8px; }
+      .label { display: inline-block; width: 80px; color: #666; }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div id="sidebar">
+        <div class="row">
+          <button id="zoom-in">放大</button>
+          <button id="zoom-out">缩小</button>
+        </div>
+        <div class="row">
+          <button id="pan-left">左移</button>
+          <button id="pan-right">右移</button>
+          <button id="pan-up">上移</button>
+          <button id="pan-down">下移</button>
+        </div>
+        <div class="row">
+          <span class="label">缩放：</span><span id="zoom-val">1</span>
+        </div>
+      </div>
+      <div id="stage">
+        <div id="canvas-container"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+  </html>

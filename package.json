@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:demo": "npm run dev --workspace apps/demo",
+    "build": "npm run build --workspace packages/tile-lib && npm run build --workspace apps/demo"
+  }
+}
